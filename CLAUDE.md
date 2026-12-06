@@ -75,6 +75,14 @@ AI-powered marketplace deal appraiser. Users screenshot a Facebook Marketplace l
 - Facebook Marketplace has no API. Listing content is loaded ONLY through the listing-retrieval vendor in `lib/listingFetch.js`. The one thing our server asks Facebook directly is where a share link points (`resolveShareLink`): no cookies or login, Facebook hosts only, and only the destination URL is read. Never extend that into reading listing content, and never use anyone's Facebook session or cookies. Screenshots stay the universal path.
 - Prisma installs the latest major by default (7.x at time of writing), which requires a `prisma.config.ts` for `DATABASE_URL` instead of the classic schema-file `url`. This project pins `prisma`/`@prisma/client` to 6.19.3 deliberately, to stay on the plain-schema pattern and avoid needing TypeScript config in a JS-only project. Don't casually `npm update` past the 6.x line without checking what that migration actually requires.
 
+## Mobile app (`mobile/`)
+Expo SDK 58 + Expo Router + TypeScript (its own `package.json`; deployed by EAS, not Vercel — `.vercelignore` keeps it out of web deploys). See `mobile/README.md`.
+- Talks only to this API; never holds AI or payment keys. Signs in with the PKCE magic link (`lib/appLogin.js`) and sends `Authorization: Bearer <session>`.
+- Sends listing FIELDS, never prompts: `/api/extract`, `/api/appraise` with `analysis: "vehicle" | "item" | "salvage"`. Offer numbers come back as `deal` (`lib/dealMath.js`) — the app must not re-implement deal math.
+- Share sheet intake via `expo-share-intent` (only what the user shares; no scraping, no Facebook login). Facebook links go through `/api/listing`.
+- Unlock / Pro currently open lowballer.org in a browser (US storefront external link); in-app purchase via RevenueCat is a later step.
+- Expo changes every SDK: before touching an Expo API, check the versioned docs for the SDK in `mobile/package.json` (see `mobile/AGENTS.md`).
+
 ## Browser extension (`extension/`)
 Chrome MV3 extension that adds a "Lowball this" button to listing pages (Facebook Marketplace, Craigslist, eBay, OfferUp, Copart, IAAI).
 
