@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
+import { carDeal, itemDeal, salvageDeal, marketRepairsFromVehicle } from "@/lib/dealMath";
 
 /*
   LOWBALLER.ORG — production build
@@ -86,16 +87,6 @@ const readFile = (file) =>
     r.readAsDataURL(file);
   });
 
-const auctionFees = (bid) => {
-  if (!bid) return 0;
-  let pct;
-  if (bid < 1000) pct = 0.19;
-  else if (bid < 2500) pct = 0.14;
-  else if (bid < 6000) pct = 0.11;
-  else if (bid < 15000) pct = 0.09;
-  else pct = 0.075;
-  return bid * pct + 240;
-};
 
 const Label = ({ children }) => <div className="lbl">{children}</div>;
 function Row({ l, v, bold, color }) {
@@ -1278,21 +1269,11 @@ export default function Lowballer() {
   function applyResult(m, res) {
     if (m === "car") {
       setVehicle(res);
-      // The deterministic offer math below reads `market` / `repairs`, so
-      // feed it the same numbers the analysis shows.
-      setMarket({
-        fair_low: res.market_value.low, fair_mid: res.market_value.mid, fair_high: res.market_value.high,
-        dealer_retail: res.market_value.dealer_retail ?? res.market_value.high,
-        comps: res.market_value.comps, notes: res.market_value.notes,
-      });
-      setRepairs({
-        items: res.repair_estimate.items.map((i) => {
-          const parts = (i.parts_low + i.parts_high) / 2;
-          const labor = (i.labor_low + i.labor_high) / 2;
-          return { item: i.item, parts, labor, total: parts + labor, likely: i.likely === "typical" ? "typical" : "reported" };
-        }),
-        total_low: res.repair_estimate.total_low, total_high: res.repair_estimate.total_high, notes: res.repair_estimate.notes,
-      });
+      // The deterministic offer math reads `market` / `repairs`, so feed it
+      // the same numbers the analysis shows (mapping shared with the API).
+      const mr = marketRepairsFromVehicle(res);
+      setMarket(mr.market);
+      setRepairs(mr.repairs);
     } else if (m === "item") {
       setFlip(res);
     } else {
@@ -1364,77 +1345,26 @@ export default function Lowballer() {
     setShowPaywall(true);
   }
 
-  // math
+  // math — deterministic, shared with the API (lib/dealMath.js)
   const askingCar = Number(car.asking) || 0;
-  const repairMid = repairs ? ((Number(repairs.total_low) || 0) + (Number(repairs.total_high) || 0)) / 2 : 0;
-  const baseValue = market
-    ? car.seller === "dealer" ? Number(market.dealer_retail) || Number(market.fair_high) : Number(market.fair_mid)
-    : null;
-  const adjusted = baseValue != null ? baseValue - repairMid : null;
-  const marginCar = adjusted != null ? adjusted - askingCar : null;
-  const pctCar = adjusted ? marginCar / adjusted : null;
-
   const askingItem = Number(item.asking) || 0;
-  let flipCalc = null;
-  if (flip) {
-    const sold = Number(flip.ebay_sold_mid) || 0;
-    const ship = Number(flip.ship_est) || 0;
-    const ebayNet = sold * 0.865 - ship;
-    const fbNet = Number(flip.fb_typical) || sold * 0.85;
-    const bestNet = Math.max(ebayNet, fbNet);
-    flipCalc = {
-      ebayNet, fbNet, bestNet,
-      bestChannel: ebayNet >= fbNet ? "eBay (shipped)" : "Facebook Marketplace (local)",
-      profitAtAsking: bestNet - askingItem,
-      roiAtAsking: askingItem ? (bestNet - askingItem) / askingItem : null,
-    };
-  }
-
   const bid = Number(sal.bid) || 0;
   const towing = Number(sal.towing) || 0;
-  let salCalc = null;
-  if (salMarket && salRepairs) {
-    const resale = Number(salMarket.rebuilt_resale) || (Number(salMarket.clean_value) || 0) * 0.7;
-    const repMid = ((Number(salRepairs.total_low) || 0) + (Number(salRepairs.total_high) || 0)) / 2;
-    const buffer = repMid * 0.15;
-    const fees = auctionFees(bid);
-    const titleCosts = 350;
-    const totalIn = bid + fees + towing + repMid + buffer + titleCosts;
-    const profit = resale - totalIn;
-    const targetProfit = Math.max(1500, resale * 0.15);
-    const roomBeforeFees = resale - targetProfit - 240 - towing - repMid - buffer - titleCosts;
-    const maxBid = Math.max(0, roomBeforeFees / 1.11);
-    salCalc = { resale, repMid, buffer, fees, titleCosts, totalIn, profit, roi: totalIn ? profit / totalIn : null, targetProfit, maxBid };
-  }
+  const cd = carDeal({ market, repairs, asking: askingCar, seller: car.seller });
+  const { repairMid, baseValue, adjusted } = cd;
+  const marginCar = cd.margin;
+  const pctCar = cd.pct;
+  const id_ = itemDeal({ flip, asking: askingItem });
+  const flipCalc = id_.flipCalc;
+  const sd = salvageDeal({ salMarket, salRepairs, bid, towing });
+  const salCalc = sd.salCalc;
 
-  // verdicts
-  let verdict = null;
-  if (mode === "car" && pctCar != null) {
-    if (pctCar >= 0.08) verdict = { label: "Good deal", color: C.green, note: "Priced meaningfully below adjusted market value." };
-    else if (pctCar >= -0.05) verdict = { label: "Fair price", color: C.amber, note: "Within normal range — negotiate on the flaws." };
-    else verdict = { label: "Overpriced", color: C.red, note: "Asking exceeds adjusted value. Counter hard or walk." };
-  }
-  if (mode === "item" && flipCalc) {
-    const roi = flipCalc.roiAtAsking;
-    if (roi != null && roi >= 0.5) verdict = { label: "Flip it", color: C.green, note: `Strong margin at asking via ${flipCalc.bestChannel}.` };
-    else if (roi != null && roi >= 0.15) verdict = { label: "Thin flip", color: C.amber, note: "Profitable only if you negotiate down or sell at the high end." };
-    else verdict = { label: "Pass / lowball", color: C.red, note: "No real margin at asking. Only worth it well below ask." };
-  }
-  if (mode === "salvage" && salCalc) {
-    if (bid <= salCalc.maxBid && salCalc.profit >= salCalc.targetProfit)
-      verdict = { label: "Worth flipping", color: C.green, note: `Current bid is under your max bid of ${fmt(salCalc.maxBid)}.` };
-    else if (salCalc.profit > 0)
-      verdict = { label: "Thin flip", color: C.amber, note: `Profit exists but below target. Don't bid past ${fmt(salCalc.maxBid)}.` };
-    else
-      verdict = { label: "Walk away", color: C.red, note: "All-in cost exceeds realistic rebuilt-title resale at this bid." };
-  }
+  // verdicts (colors are UI; the verdict itself comes from lib/dealMath.js)
+  const VERDICT_COLOR = { good: C.green, fair: C.amber, bad: C.red };
+  const v_ = mode === "car" ? cd.verdict : mode === "item" ? id_.verdict : sd.verdict;
+  const verdict = v_ ? { ...v_, color: VERDICT_COLOR[v_.key] } : null;
 
-  const offer =
-    mode === "car" && adjusted != null
-      ? { open: Math.min(adjusted * 0.85, askingCar * 0.9), target: Math.min(adjusted * 0.93, askingCar), walk: Math.min(adjusted * 0.99, askingCar) }
-      : mode === "item" && flipCalc
-      ? { open: flipCalc.bestNet * 0.55, target: flipCalc.bestNet * 0.65, walk: flipCalc.bestNet * 0.75 }
-      : null;
+  const offer = mode === "car" ? cd.offer : mode === "item" ? id_.offer : null;
 
   const reportedItems = (repairs?.items || []).filter((i) => i.likely === "reported");
   const leverage = reportedItems.length ? reportedItems : repairs?.items || [];

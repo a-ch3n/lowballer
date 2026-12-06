@@ -5,6 +5,8 @@ import { rateLimit, clientKey, dailyBudgetOk } from "@/lib/rateLimit";
 import { callAnthropic, webSearchTool, upstreamFailure, responseText, extractJson } from "@/lib/anthropic";
 import { parseVehicleRequest, runVehicleAnalysis } from "@/lib/vehicleAnalysis";
 import { saveResult, UNLOCK_PRICE_CENTS } from "@/lib/lockedResults";
+import { parseItemListing, parseSalvageListing, itemResearchPrompt, salvageResearchPrompt } from "@/lib/prompts";
+import { computeDeal } from "@/lib/dealMath";
 
 export const runtime = "nodejs";
 export const maxDuration = 180; // web search + (rarely) a corrective retry can take a while
@@ -23,6 +25,14 @@ export const maxDuration = 180; // web search + (rarely) a corrective retry can 
  * Vehicle deal analysis: body { analysis: "vehicle", listing, images }. The
  * server builds the prompt, validates the result against a schema (one
  * corrective retry) and returns { analysis, pro } (or the locked shape).
+ *
+ * Item / salvage research: body { analysis: "item" | "salvage", listing } —
+ * the server builds the prompt from the listing fields (lib/prompts.js), so a
+ * client (the mobile app) sends fields, never prompts. The web page still
+ * sends `content` for these; both paths are locked the same way.
+ *
+ * Full (Pro) results also carry `deal`: the offer / verdict computed by
+ * lib/dealMath.js, so clients don't re-implement it.
  *
  * Pay-per-result: any research call (web search, or the vehicle analysis)
  * by a non-Pro user is a paid result. It runs in full, but the result is
@@ -64,9 +74,19 @@ export async function POST(req) {
     if (!vehicle.ok) return NextResponse.json({ error: "bad_request", detail: vehicle.error }, { status: 400 });
     useSearch = true;
     mode = "car";
+  } else if (body?.analysis === "item" || body?.analysis === "salvage") {
+    const parsed = body.analysis === "item" ? parseItemListing(body.listing) : parseSalvageListing(body.listing);
+    if (!parsed.ok) return NextResponse.json({ error: "bad_request", detail: parsed.error }, { status: 400 });
+    mode = body.analysis;
+    content = mode === "item" ? itemResearchPrompt(parsed.item) : salvageResearchPrompt(parsed.sal);
+    useSearch = true;
+    if (!body.inputs) body.inputs = mode === "item" ? { item: parsed.item } : { sal: parsed.sal };
   } else if (!content) {
     return NextResponse.json({ error: "Missing content" }, { status: 400 });
   }
+  // The stored form inputs (to rebuild a view, and for the deal math):
+  // default to the parsed listing when the client didn't send its own.
+  if (isVehicle && !body.inputs) body.inputs = { car: { ...vehicle.listing } };
   const research = isVehicle || !!useSearch;
 
   const user = await getCurrentUser();
@@ -141,6 +161,7 @@ export async function POST(req) {
       .then((r) => r.id)
       .catch((e) => { console.error("save pro result:", e); return null; });
   }
-  if (isVehicle) return NextResponse.json({ analysis: result, pro, resultId });
-  return NextResponse.json({ json: result, pro, resultId });
+  const deal = research ? computeDeal(mode, result, body.inputs || {}) : undefined;
+  if (isVehicle) return NextResponse.json({ analysis: result, pro, resultId, deal });
+  return NextResponse.json({ json: result, pro, resultId, deal });
 }
