@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "postinstall": "prisma generate",
     "start": "next start",
     "test": "node --experimental-strip-types --no-warnings --test lib/finder/*.test.ts",
     "lint": "next lint",
