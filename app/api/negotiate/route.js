@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { rateLimit, clientKey } from "@/lib/rateLimit";
 import { getResult } from "@/lib/lockedResults";
 import { cleanNumbers, runCoach } from "@/lib/negotiate";
+import { isPro } from "@/lib/entitlements";
 
 export const runtime = "nodejs";
 
@@ -17,9 +18,6 @@ export const runtime = "nodejs";
  * is deterministic (lib/negotiate.js).
  */
 export async function POST(req) {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) return NextResponse.json({ error: "Server missing ANTHROPIC_API_KEY" }, { status: 500 });
-
   const limit = await rateLimit(`negotiate-ip:${clientKey(req)}`, { max: 40, windowMs: 60 * 60 * 1000 });
   if (!limit.ok) return NextResponse.json({ error: "rate_limited", detail: "Too many coaching requests — try again in a bit." }, { status: 429 });
 
@@ -32,9 +30,13 @@ export async function POST(req) {
 
   const rec = await getResult(body?.resultId);
   if (!rec) return NextResponse.json({ error: "not_found", detail: "That appraisal has expired — run it again." }, { status: 404 });
+  const user = await getCurrentUser();
+  if (user) {
+    const u = await rateLimit(`negotiate-user:${user.id}`, { max: 60, windowMs: 60 * 60 * 1000 });
+    if (!u.ok) return NextResponse.json({ error: "rate_limited", detail: "Too many coaching requests — try again in a bit." }, { status: 429 });
+  }
   if (!rec.paid) {
-    const user = await getCurrentUser();
-    const pro = !!user && (user.subscriptionStatus === "active" || user.subscriptionStatus === "trialing");
+    const pro = await isPro(user);
     if (!pro) return NextResponse.json({ error: "locked", detail: "Unlock this appraisal to use the negotiation coach." }, { status: 402 });
   }
 
@@ -52,7 +54,7 @@ export async function POST(req) {
     : rec.mode === "item" && inp.item ? [inp.item.brand, inp.item.name].filter(Boolean).join(" ")
     : "";
 
-  const out = await runCoach({ apiKey, title, numbers, lastOffer: Number(body?.lastOffer) || numbers.open, history, sellerMessage });
+  const out = await runCoach({ title, numbers, lastOffer: Number(body?.lastOffer) || numbers.open, history, sellerMessage, ctx: { route: "negotiate", userId: user?.id, ip: clientKey(req), pro: !!user && (await isPro(user)) } });
   if (!out.ok) return NextResponse.json(out.failure.body, { status: out.failure.http });
   return NextResponse.json(out.coach);
 }

@@ -10,7 +10,7 @@ export type Me = {
   pro: boolean;
   configured: boolean;
   linkScan: 'on' | 'pro_only' | 'off';
-  unlockPrice: number; // cents
+  freePreviews: { total: number; left: number }; // one free full appraisal, then Pro
 };
 
 export type CarInputs = {
@@ -63,7 +63,7 @@ export type Teaser = {
 
 export type ResultResponse =
   | { paid: true; mode: Mode; result: any; inputs: Record<string, any> | null; deal: Deal | null }
-  | { locked: true; mode: Mode; teaser: Teaser; inputs: Record<string, any> | null; price: number };
+  | { locked: true; mode: Mode; teaser: Teaser; inputs: Record<string, any> | null };
 
 export type AppraiseResponse = {
   locked?: boolean;
@@ -77,4 +77,30 @@ export type ListingResponse = {
   images: Photo[];
   photosSkipped: number;
   cached: boolean;
+};
+
+/** A tracked deal on the board (GET /api/deals). Money in cents.
+ *  (`Deal` above is the offer math for one result.) */
+export type DealState =
+  | 'watching' | 'analyzed' | 'offer_sent' | 'negotiating' | 'won' | 'lost'
+  | 'acquired' | 'reconditioning' | 'listed' | 'sold' | 'closed';
+
+export type BoardDeal = {
+  id: string;
+  vertical: 'car' | 'salvage' | 'goods' | 'realestate';
+  state: DealState;
+  next: DealState[];
+  title: string;
+  sourceUrl: string | null;
+  askingCents: number | null;
+  score: {
+    dealScore?: number | null;
+    verdict?: 'good' | 'fair' | 'bad' | null;
+    verdictLabel?: string | null;
+    targetCents?: number | null;
+    maxBidCents?: number | null;
+  } | null;
+  resultId: string | null;
+  locked: boolean | null;
+  updatedAt: string;
 };

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { rateLimit, clientKey } from "@/lib/rateLimit";
-import { callAnthropic, upstreamFailure, responseText, extractJson } from "@/lib/anthropic";
+import { getCurrentUser } from "@/lib/auth";
+import { completeJson, fromAnthropicContent } from "@/lib/ai";
+import { extractFields } from "@/lib/ai/schemas";
 import { parseImages } from "@/lib/vehicleAnalysis";
 import { extractionContent } from "@/lib/prompts";
 
@@ -17,10 +19,8 @@ export const maxDuration = 60;
  * as /api/appraise.
  */
 export async function POST(req) {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) return NextResponse.json({ error: "Server missing ANTHROPIC_API_KEY" }, { status: 500 });
-
-  const ipLimit = await rateLimit(`appraise-ip:${clientKey(req)}`, { max: 30, windowMs: 15 * 60 * 1000 });
+  const ip = clientKey(req);
+  const ipLimit = await rateLimit(`appraise-ip:${ip}`, { max: 30, windowMs: 15 * 60 * 1000 });
   if (!ipLimit.ok) {
     return NextResponse.json(
       { error: "rate_limited", detail: `Too many requests. Try again in ${Math.ceil(ipLimit.retryAfter / 60)} min.` },
@@ -42,12 +42,19 @@ export async function POST(req) {
   const content = extractionContent({ mode, text, images: photos.images });
   if (!content) return NextResponse.json({ error: "bad_request", detail: "Add a screenshot or the listing text first." }, { status: 400 });
 
-  const res = await callAnthropic({ apiKey, messages: [{ role: "user", content }] });
-  if (!res.ok) {
-    const f = upstreamFailure(res.status, res.data);
-    return NextResponse.json(f.body, { status: f.http });
+  const user = await getCurrentUser();
+  if (user) {
+    const u = await rateLimit(`extract-user:${user.id}`, { max: 60, windowMs: 60 * 60 * 1000 });
+    if (!u.ok) return NextResponse.json({ error: "rate_limited", detail: "Too many requests — try again in a bit." }, { status: 429 });
   }
-  const parsed = extractJson(responseText(res.data));
-  if (parsed.error) return NextResponse.json({ error: "extract_failed", detail: "Couldn't read that — try a clearer screenshot or paste more of the listing text." }, { status: 502 });
-  return NextResponse.json({ fields: parsed.value });
+
+  const out = await completeJson({
+    task: "extract",
+    messages: [{ role: "user", content: fromAnthropicContent(content) || "" }],
+    schema: extractFields,
+    invalid: { http: 502, body: { error: "extract_failed", detail: "Couldn't read that — try a clearer screenshot or paste more of the listing text." } },
+    ctx: { route: "extract", userId: user?.id, ip },
+  });
+  if (!out.ok) return NextResponse.json(out.failure.body, { status: out.failure.http });
+  return NextResponse.json({ fields: out.value });
 }

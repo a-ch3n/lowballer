@@ -3,3 +3,6 @@ node_modules/
 .env.local
 .env
 data/
+next-env.d.ts
+*.tsbuildinfo
+scripts/eval/report-*.json

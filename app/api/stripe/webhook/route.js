@@ -22,9 +22,10 @@ async function customerEmail(stripe, customerId) {
  * POST /api/stripe/webhook
  * Stripe is the source of truth for subscription status. Verifies the
  * signature against the RAW body (must not be parsed first), then syncs
- * entitlement into lib/subscriptions.js. One-time $5 unlocks
- * (metadata.kind === "unlock") only mark that result paid — they must
- * never reach setSubscription, or a $5 payment would grant Pro.
+ * entitlement into lib/subscriptions.js. Legacy one-time $5 unlocks
+ * (metadata.kind === "unlock" — no longer sold, but a checkout opened
+ * before the switch can still complete) only mark that result paid — they
+ * must never reach setSubscription, or a $5 payment would grant Pro.
  */
 export async function POST(req) {
   const secretKey = process.env.STRIPE_SECRET_KEY;

@@ -1,0 +1,11 @@
+{
+  "_readme": "Eval set for the provider switch (ARCHITECTURE-OS.md §3.4). Replace these starter cases with ~30 REAL listings whose sale price you know: put what it actually sold for in soldPrice, and the range you'd accept as a correct market mid in expectMid. Cases without soldPrice are still compared on schema pass rate, comps, latency and cost.",
+  "cases": [
+    { "id": "camry-2016", "mode": "car", "listing": { "year": 2016, "make": "Toyota", "model": "Camry", "trim": "SE", "mileage": 98000, "asking": 13500, "location": "Dallas, TX", "seller": "private", "desc": "Clean title, one owner, new tires, minor door ding." }, "expectMid": [11500, 16000], "soldPrice": null },
+    { "id": "f150-2012-highmiles", "mode": "car", "listing": { "year": 2012, "make": "Ford", "model": "F-150", "trim": "XLT", "mileage": 188000, "asking": 9800, "location": "Phoenix, AZ", "seller": "private", "desc": "Runs good, check engine light on, cash only." }, "expectMid": [7000, 12000], "soldPrice": null },
+    { "id": "scam-civic", "mode": "car", "listing": { "year": 2019, "make": "Honda", "model": "Civic", "trim": "EX", "mileage": 30000, "asking": 4500, "location": "Atlanta, GA", "seller": "private", "desc": "Moving overseas, must sell today, deposit via Zelle to hold, car is with shipping company." }, "expectMid": [15000, 21000], "soldPrice": null },
+    { "id": "ps5-disc", "mode": "item", "listing": { "name": "PlayStation 5 Disc Edition", "brand": "Sony", "condition": "used - good", "asking": 300, "desc": "Two controllers, all cables." }, "expectMid": [280, 420], "soldPrice": null },
+    { "id": "dyson-v11", "mode": "item", "listing": { "name": "V11 Torque Drive cordless vacuum", "brand": "Dyson", "condition": "used - good", "asking": 180, "desc": "Battery holds charge, all attachments." }, "expectMid": [150, 300], "soldPrice": null },
+    { "id": "salvage-accord", "mode": "salvage", "listing": { "year": 2018, "make": "Honda", "model": "Accord", "trim": "Sport", "mileage": 64000, "damage": "front end collision, airbags deployed", "runs": "run and drive", "title": "salvage certificate", "bid": 4200, "towing": 350 }, "expectMid": [13000, 19000], "soldPrice": null }
+  ]
+}

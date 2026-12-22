@@ -14,7 +14,7 @@ import type { Me } from './types';
    killed while the user is in their mail app. */
 
 const VERIFIER_KEY = 'lb_pkce_verifier';
-const ANON: Me = { email: null, pro: false, configured: true, linkScan: 'off', unlockPrice: 500 };
+const ANON: Me = { email: null, pro: false, configured: true, linkScan: 'off', freePreviews: { total: 1, left: 1 } };
 
 const toB64Url = (b64: string) => b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 function bytesToB64(bytes: Uint8Array): string {

@@ -8,21 +8,32 @@ datasource db {
 }
 
 model User {
-  id                 String   @id @default(cuid())
-  email              String   @unique
-  createdAt          DateTime @default(now())
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now())
 
   // Entitlement — mirrored from Stripe, never set by client code
-  stripeCustomerId     String?  @unique
+  stripeCustomerId     String?   @unique
   stripeSubscriptionId String?
-  subscriptionStatus   String?  // active | trialing | past_due | canceled | null
+  subscriptionStatus   String? // active | trialing | past_due | canceled | null
   currentPeriodEnd     DateTime?
 
-  freeUsesConsumed   Int      @default(0)
+  freeUsesConsumed Int @default(0)
 
-  sessions           Session[]
-  loginTokens        LoginToken[]
-  appraisals         Appraisal[]
+  sessions        Session[]
+  loginTokens     LoginToken[]
+  appraisals      Appraisal[]
+  deals           Deal[]
+  entitlements    Entitlement[]
+  photos          Photo[]
+  usageEvents     UsageEvent[]
+  inboundMessages InboundMessage[]
+
+  // Lowballer OS, Phase 2
+  inboundToken String? @unique // deals+<token>@<INBOUND_DOMAIN> forwards alerts in
+  homeText     String? // pickup distances are measured from here
+  homeLat      Float?
+  homeLng      Float?
 }
 
 model Session {
@@ -31,24 +42,181 @@ model Session {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
   createdAt DateTime @default(now())
+
   @@index([userId])
 }
 
 model LoginToken {
-  id        String   @id @default(cuid())
-  tokenHash String   @unique   // store a hash, never the raw token
+  id        String    @id @default(cuid())
+  tokenHash String    @unique // store a hash, never the raw token
   userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime            // 15 minutes
-  usedAt    DateTime?           // single use
-  createdAt DateTime @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime // 15 minutes
+  usedAt    DateTime? // single use
+  createdAt DateTime  @default(now())
 }
 
 model Appraisal {
   id        String   @id @default(cuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  mode      String   // car | item | salvage
+  mode      String // car | item | salvage
   createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Lowballer OS — Phase 1 (see ARCHITECTURE-OS.md). Money is integer cents.
+// ---------------------------------------------------------------------------
+
+// Plans are bundles of entitlements. Pro from Stripe is derived from the
+// User row (lib/entitlements.ts); rows here are grants, IAP and future tiers.
+model Entitlement {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key       String // appraisals.unlimited | repricing.frequency | sources.paid | seats | budget.monthlyCents
+  value     Json?
+  source    String // stripe | iap | grant
+  expiresAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([userId, key, source])
+}
+
+// A tracked listing, managed through its whole life (lib/os/states.ts).
+model Deal {
+  id              String      @id @default(cuid())
+  userId          String
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  vertical        String // car | salvage | goods | realestate
+  state           String      @default("watching")
+  title           String
+  sourceType      String // paste | link | photo | share | extension | email | csv | vin | appraisal
+  sourceUrl       String?
+  sourceListingId String?
+  askingCents     Int?
+  locationText    String?
+  lat             Float?
+  lng             Float?
+  raw             Json? // extracted fields as received
+  score           Json? // { profitCents, roi, confidence, risk } from the latest analysis
+  watchNextAt     DateTime?
+  archivedAt      DateTime?
+  vin             String?
+  facts           Json? // { vin, recalls, complaints, distance, ebay } — each with its source + fetchedAt
+  flip            Json? // the user's flip-calculator inputs (cents)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  analyses        Analysis[]
+  events          DealEvent[]
+  photos          Photo[]
+
+  @@index([userId, state])
+  @@index([userId, updatedAt])
+}
+
+// Append-only activity log: every user, agent and system action on a Deal.
+model DealEvent {
+  id        String   @id @default(cuid())
+  dealId    String
+  deal      Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  actor     String // user | agent:<name> | system
+  type      String // created | analyzed | transition | unlocked | note | claimed …
+  payload   Json?
+  createdAt DateTime @default(now())
+
+  @@index([dealId, createdAt])
+}
+
+// A versioned analysis run. Never overwritten: re-running adds a version.
+model Analysis {
+  id             String    @id @default(cuid())
+  dealId         String
+  deal           Deal      @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  version        Int
+  kind           String    @default("appraisal") // appraisal | risk | reprice
+  provider       String?
+  model          String?
+  inputsHash     String?
+  output         Json
+  teaser         Json?
+  offer          Json?
+  confidence     Float?
+  sources        Json? // [{ title, url }] with fetchedAt
+  tokensIn       Int       @default(0)
+  tokensOut      Int       @default(0)
+  costMicros     Int       @default(0)
+  locked         Boolean   @default(false)
+  unlockedAt     DateTime?
+  legacyResultId String?   @unique // the lb_result:<id> in Redis it mirrors
+  createdAt      DateTime  @default(now())
+
+  @@unique([dealId, version])
+  @@index([inputsHash])
+}
+
+model Photo {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dealId     String?
+  deal       Deal?    @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  kind       String // listing | condition | recon_before | recon_after | receipt
+  storageKey String // private Vercel Blob pathname
+  width      Int?
+  height     Int?
+  bytes      Int
+  sha256     String
+  createdAt  DateTime @default(now())
+
+  @@index([dealId])
+  @@index([userId, sha256])
+}
+
+// One row per AI / search call: cost tracking and budgets (lib/ai/budget.ts).
+model UsageEvent {
+  id         String   @id @default(cuid())
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  ipHash     String?
+  route      String
+  task       String?
+  provider   String
+  model      String
+  tokensIn   Int      @default(0)
+  tokensOut  Int      @default(0)
+  searches   Int      @default(0)
+  costMicros Int      @default(0) // millionths of a dollar
+  createdAt  DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+// Response cache for search and data sources, TTL per source.
+model SourceCache {
+  key       String   @id
+  source    String
+  payload   Json
+  fetchedAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@index([expiresAt])
+}
+
+// An alert email forwarded to deals+<token>@… (Postmark inbound).
+model InboundMessage {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fromEmail String
+  subject   String
+  status    String // parsed | ignored_sender | no_listings
+  dealIds   Json?
+  createdAt DateTime @default(now())
+
   @@index([userId, createdAt])
 }

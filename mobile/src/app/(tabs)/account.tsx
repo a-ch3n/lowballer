@@ -7,7 +7,6 @@ import { Button, Card, Field, Note, Row, T } from '@/components/ui';
 import { C, Space } from '@/constants/theme';
 import { API_URL } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { money } from '@/lib/format';
 
 export default function AccountScreen() {
   const { me, loading, requestLink, signOut } = useAuth();
@@ -38,7 +37,7 @@ export default function AccountScreen() {
           <Card style={{ gap: Space.sm }}>
             <T kind="label">Signed in</T>
             <T kind="h2">{me.email}</T>
-            <Row l="Plan" v={me.pro ? 'Pro · unlimited' : `${money(me.unlockPrice)} per result`} bold color={me.pro ? C.accentText : undefined} />
+            <Row l="Plan" v={me.pro ? 'Pro · unlimited' : me.freePreviews?.left ? '1 free appraisal left' : 'Free appraisal used'} bold color={me.pro ? C.accentText : undefined} />
             {!me.pro && (
               <Note>Pro is $30/mo for unlimited appraisals. In-app purchase is coming in the next build — for now you can start it on the web.</Note>
             )}

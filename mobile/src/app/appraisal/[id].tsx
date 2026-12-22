@@ -8,9 +8,9 @@ import { Gauge } from '@/components/Gauge';
 import { PriceRange } from '@/components/PriceRange';
 import { Button, Card, Chip, Note, Row, T } from '@/components/ui';
 import { C, Radius, Space } from '@/constants/theme';
-import { api, API_URL } from '@/lib/api';
+import { api, API_URL, type ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { fmt, money, plural, range } from '@/lib/format';
+import { fmt, plural, range } from '@/lib/format';
 import type { Deal, Mode, ResultResponse, Teaser, VehicleAnalysis } from '@/lib/types';
 
 const VERDICT_UI: Record<VehicleAnalysis['verdict'], { label: string; color: string }> = {
@@ -22,12 +22,14 @@ const VERDICT_UI: Record<VehicleAnalysis['verdict'], { label: string; color: str
 const DEAL_COLOR = { good: C.green, fair: C.amber, bad: C.red } as const;
 const SEV = { high: C.red, medium: C.amber, low: C.sub } as const;
 
-/* One appraisal: the locked teaser (with the $5 unlock), or the full result.
-   Always read from the server, so an unlock done on the web — or Pro bought
-   elsewhere — shows up on refresh. */
+/* One appraisal: the locked teaser (free appraisal or Pro to open it), or
+   the full result. Always read from the server, so Pro bought on the web
+   shows up on refresh. */
 export default function AppraisalScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { refresh: refreshMe } = useAuth();
+  const { me, refresh: refreshMe } = useAuth();
+  const [freeBusy, setFreeBusy] = useState(false);
+  const [freeNote, setFreeNote] = useState<string | null>(null);
   const [data, setData] = useState<ResultResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -53,7 +55,23 @@ export default function AppraisalScreen() {
     setNonce((n) => n + 1);
   };
 
-  // US storefront: unlock / Pro happen on lowballer.org (in-app purchase is a
+  // Spends the account's free appraisal on this result.
+  async function spendFree() {
+    setFreeBusy(true);
+    setFreeNote(null);
+    try {
+      await api('/api/free-preview', { body: { resultId: id } });
+      await refreshMe();
+      load();
+    } catch (e) {
+      const err = e as ApiError;
+      if (err.status === 402) await refreshMe();
+      setFreeNote(err.message);
+    }
+    setFreeBusy(false);
+  }
+
+  // US storefront: Pro happens on lowballer.org (in-app purchase is a
   // later step). Coming back from the browser re-reads the result.
   async function openWeb(path: string) {
     await WebBrowser.openBrowserAsync(`${API_URL}${path}`, { controlsColor: C.accentText, toolbarColor: C.bg });
@@ -76,7 +94,7 @@ export default function AppraisalScreen() {
       contentContainerStyle={{ padding: Space.lg, gap: Space.lg, paddingBottom: 48 }}
       refreshControl={<RefreshControl refreshing={loading} onRefresh={load} tintColor={C.accentText} />}>
       {'locked' in data ? (
-        <Locked mode={data.mode} teaser={data.teaser} price={data.price} inputs={data.inputs} onUnlock={() => openWeb(`/?unlock=${encodeURIComponent(id)}`)} onPro={() => openWeb('/')} />
+        <Locked mode={data.mode} teaser={data.teaser} inputs={data.inputs} freeLeft={me?.freePreviews?.left ?? 0} freeBusy={freeBusy} freeNote={freeNote} onFree={spendFree} onPro={() => openWeb('/')} />
       ) : data.mode === 'car' ? (
         <CarResult a={data.result as VehicleAnalysis} deal={data.deal} inputs={data.inputs?.car ?? {}} />
       ) : (
@@ -88,8 +106,8 @@ export default function AppraisalScreen() {
 }
 
 // ---------- locked ----------
-function Locked({ mode, teaser: t, price, inputs, onUnlock, onPro }: {
-  mode: Mode; teaser: Teaser; price: number; inputs: Record<string, any> | null; onUnlock: () => void; onPro: () => void;
+function Locked({ mode, teaser: t, inputs, freeLeft, freeBusy, freeNote, onFree, onPro }: {
+  mode: Mode; teaser: Teaser; inputs: Record<string, any> | null; freeLeft: number; freeBusy: boolean; freeNote: string | null; onFree: () => void; onPro: () => void;
 }) {
   const ui = mode === 'car' && t.verdict ? VERDICT_UI[t.verdict] : null;
   const title = titleOf(mode, inputs ?? {});
@@ -132,9 +150,18 @@ function Locked({ mode, teaser: t, price, inputs, onUnlock, onPro }: {
             {p}
           </T>
         ))}
-        <Button label={`Unlock this result — ${money(price)}`} onPress={onUnlock} />
-        <Button label="Or go Pro — unlimited for $30/mo" kind="ghost" onPress={onPro} />
-        <Note>Checkout opens on lowballer.org (secured by Stripe). Pull down here when you’re back.</Note>
+        {freeLeft > 0 ? (
+          <>
+            <Button label={freeBusy ? 'Opening…' : 'See it free — use my free appraisal'} onPress={onFree} disabled={freeBusy} />
+            <Button label="Or go Pro — unlimited for $30/mo" kind="ghost" onPress={onPro} />
+          </>
+        ) : (
+          <>
+            <Button label="Go Pro — unlimited for $30/mo" onPress={onPro} />
+            <Note>You’ve used your free appraisal. Checkout opens on lowballer.org (secured by Stripe). Pull down here when you’re back.</Note>
+          </>
+        )}
+        {freeNote ? <Note tone="warn">{freeNote}</Note> : null}
       </Card>
     </>
   );

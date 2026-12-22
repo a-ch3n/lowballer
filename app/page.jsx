@@ -1,11 +1,13 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import { carDeal, itemDeal, salvageDeal, marketRepairsFromVehicle } from "@/lib/dealMath";
+import { C, mono, display, fmt } from "@/lib/theme";
 
 /*
   LOWBALLER.ORG — production build
   Modes: Car / Any item / Copart-Salvage
-  Pay per result: every non-Pro appraisal shows a teaser, then unlocks for $5 (one-time, Stripe) — or Pro $30/mo for unlimited.
+  One free full appraisal per account (sign in with your email), then Pro $30/mo for unlimited.
+  Signed out, an appraisal shows a teaser; signing in spends the free appraisal on it.
   Dark, app-style UI: scan-first home (link / photo scan), half-dial deal gauge,
   market price-range bar with asking + offer markers.
   Magic-link sign-in, no passwords — see /api/auth/* and lib/auth.js.
@@ -16,15 +18,6 @@ import { carDeal, itemDeal, salvageDeal, marketRepairsFromVehicle } from "@/lib/
 // C.accent is the fill (buttons, highlighted borders — white text on it);
 // C.accentText is the lighter blue that stays readable as text on black.
 // Green / amber / red are only for meaning (verdicts, red-flag severity).
-const C = {
-  bg: "#0A0B0D", surface: "#121418", surface2: "#181B21", ink: "#F5F7FA", sub: "#8E96A3",
-  line: "#22262E", line2: "#2F343E",
-  accent: "#2E5BFF", accentInk: "#FFFFFF", accentText: "#6E92FF",
-  green: "#3DDC97", amber: "#FFB547", red: "#FF6161",
-};
-const mono = "'IBM Plex Mono','Courier New',monospace";
-const display = "'Space Grotesk','Inter',system-ui,sans-serif";
-const fmt = (n) => (n == null || isNaN(n) ? "—" : "$" + Math.round(n).toLocaleString());
 
 async function callAppraise({ content, useSearch = false, mode = "car", extra }) {
   const res = await fetch("/api/appraise", {
@@ -39,7 +32,7 @@ async function callAppraise({ content, useSearch = false, mode = "car", extra })
   // A `detail` is a message the server wrote for the user (bad input, AI credits,
   // an analysis that failed validation) — show it instead of a generic failure.
   if (!res.ok) throw Object.assign(new Error(data.detail || data.error || "Request failed"), { userFacing: !!data.detail });
-  return data; // { json, pro } / { analysis, pro } — or { locked, resultId, teaser, price } for non-Pro research
+  return data; // { json, pro } / { analysis, pro } (+ freePreview) — or { locked, resultId, teaser } when signed out
 }
 
 // ---- Photos: up to 6, compressed in the browser before upload ----
@@ -235,6 +228,7 @@ const FLAG_SOURCE_LABEL = {
   photo: "In the photos",
   market_comparison: "Vs. market",
   known_model_issue: "Known model issue",
+  vin_check: "VIN check (NHTSA)",
 };
 const LIKELY_LABEL = { reported: "in listing", visible: "seen in photos", typical: "typical" };
 const signed = (n) => (n < 0 ? "−" : "+") + fmt(Math.abs(n));
@@ -458,15 +452,14 @@ function VehicleResults({ a, car, offer, asking, dealMath, offerPanel, share }) 
   );
 }
 
-// ---- Pay-per-result: locked preview ----
+// ---- Locked preview (signed out, or free appraisal already used) ----
 // The server only sends a teaser for a locked result (verdict / score /
 // counts), so everything below the teaser is placeholder — the real details
 // aren't in the page until the result is unlocked.
 const PREVIEW_MS = 3000;
-const money = (cents) => "$" + (cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100));
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-function LockedPreview({ run, busy, onUnlock, onPro, share }) {
+function LockedPreview({ run, busy, signedIn, freeLeft, onFree, onPro, share }) {
   const [revealed, setRevealed] = useState(!!run.instant);
   useEffect(() => {
     if (run.instant) { setRevealed(true); return; }
@@ -536,13 +529,24 @@ function LockedPreview({ run, busy, onUnlock, onPro, share }) {
               <ul className="perks">
                 {perks.map((p) => <li key={p}>{p}</li>)}
               </ul>
-              <button className="btn btn-accent btn-block lift" onClick={onUnlock} disabled={busy}>
-                {busy ? "Opening checkout…" : `Unlock this result — ${money(run.price || 500)}`}
-              </button>
-              <button className="btn btn-ghost btn-block lift" style={{ marginTop: 8 }} onClick={onPro}>
-                Or go Pro — unlimited for $30/mo
-              </button>
-              <div className="note" style={{ textAlign: "center", fontSize: 11.5 }}>One-time payment, secured by Stripe. No account needed.</div>
+              {!signedIn || freeLeft > 0 ? (
+                <>
+                  <button className="btn btn-accent btn-block lift" onClick={onFree} disabled={busy}>
+                    {busy ? "Opening…" : signedIn ? "See it free — use my free appraisal" : "Sign in to see it free"}
+                  </button>
+                  <button className="btn btn-ghost btn-block lift" style={{ marginTop: 8 }} onClick={onPro}>
+                    Or go Pro — unlimited for $30/mo
+                  </button>
+                  <div className="note" style={{ textAlign: "center", fontSize: 11.5 }}>
+                    {signedIn ? "Your first full appraisal is on us." : "Your first full appraisal is free. Just your email — no password, no card."}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <button className="btn btn-accent btn-block lift" onClick={onPro}>Go Pro — unlimited for $30/mo</button>
+                  <div className="note" style={{ textAlign: "center", fontSize: 11.5 }}>You've used your free appraisal. Pro opens this one and every one after it.</div>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -800,7 +804,7 @@ function DealsPanel({ deals, onOpen, onRemove }) {
 }
 
 export default function Lowballer() {
-  const [unlockPrice, setUnlockPrice] = useState(500); // cents, from /api/me
+  const [freeLeft, setFreeLeft] = useState(1); // free appraisals left, from /api/me
   const [pro, setPro] = useState(false);
   const [email, setEmail] = useState(null);
   const [accountLoaded, setAccountLoaded] = useState(false);
@@ -822,7 +826,7 @@ export default function Lowballer() {
       const d = await r.json();
       setPro(d.pro);
       setEmail(d.email || null);
-      if (d.unlockPrice) setUnlockPrice(d.unlockPrice);
+      setFreeLeft(d.freePreviews?.left ?? 0);
       setLinkScan(d.linkScan || "off");
     } catch {}
     setAccountLoaded(true);
@@ -835,13 +839,35 @@ export default function Lowballer() {
     if (authParam) {
       setAuthNotice(authParam === "ok" ? "Signed in." : "That sign-in link is invalid or expired — try again.");
       window.history.replaceState({}, "", "/");
+      // Move the results this device saved in "My deals" into the account,
+      // then spend the free appraisal on the result they signed in to see.
+      if (authParam === "ok") {
+        (async () => {
+          const ids = (store.get("lb_deals", []) || []).map((d) => d.id).filter(Boolean);
+          if (ids.length) await fetch("/api/deals/claim", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ resultIds: ids }) }).catch(() => {});
+          const pending = store.get("lb_pending_free", null);
+          if (pending?.id && Date.now() - (pending.at || 0) < 24 * 60 * 60 * 1000) {
+            store.set("lb_pending_free", null);
+            await revealFree(pending.id);
+          }
+        })();
+      }
     }
+    if (params.get("signin") === "1") {
+      window.history.replaceState({}, "", "/");
+      setShowSignIn(true);
+    }
+    // The Deal Board hands a result to open here via sessionStorage, so a
+    // (possibly paid) result id never goes into a URL.
+    let boardOpen = null;
+    try { boardOpen = sessionStorage.getItem("lb_open_result"); sessionStorage.removeItem("lb_open_result"); } catch {}
+    // Legacy: a $5 checkout opened before the switch still redirects here;
+    // the webhook marks the result paid.
     const unlockId = params.get("unlock");
     if (unlockId) {
-      const unlockSession = params.get("unlock_session");
       window.history.replaceState({}, "", "/");
       refreshMe();
-      openResult(unlockId, unlockSession);
+      openResult(unlockId);
     } else if (sessionId) {
       fetch(`/api/checkout/verify?session_id=${encodeURIComponent(sessionId)}`)
         .then(() => {
@@ -855,6 +881,7 @@ export default function Lowballer() {
         .catch(refreshMe);
     } else {
       refreshMe();
+      if (boardOpen) openResult(boardOpen);
     }
   }, []);
 
@@ -912,7 +939,8 @@ export default function Lowballer() {
   const [extracting, setExtracting] = useState(false);
   const [extractNote, setExtractNote] = useState("");
 
-  const [car, setCar] = useState({ year: "", make: "", model: "", trim: "", mileage: "", asking: "", location: "", seller: "private", issues: "", desc: "" });
+  const [car, setCar] = useState({ year: "", make: "", model: "", trim: "", mileage: "", asking: "", location: "", seller: "private", issues: "", desc: "", vin: "" });
+  const [vinNote, setVinNote] = useState(null); // { ok, text }
   const [item, setItem] = useState({ name: "", brand: "", condition: "used - good", asking: "", issues: "", desc: "" });
   const [sal, setSal] = useState({ year: "", make: "", model: "", trim: "", mileage: "", damage: "", runs: "run and drive", title: "salvage certificate", bid: "", towing: "300", desc: "" });
 
@@ -1010,7 +1038,53 @@ export default function Lowballer() {
     }
   }, []);
 
+  // Shared into the installed web app (app/share-target → sessionStorage).
+  // A Facebook link goes in the link field; anything else is pasted as text
+  // for "Read listing". Nothing is fetched until the user presses a button.
+  useEffect(() => {
+    let shared = null;
+    try { shared = JSON.parse(sessionStorage.getItem("lb_share") || "null"); sessionStorage.removeItem("lb_share"); } catch {}
+    if (!shared || Date.now() - (shared.at || 0) > 5 * 60 * 1000) return;
+    const all = [shared.title, shared.text, shared.url].filter(Boolean).join("\n").trim();
+    if (!all) return;
+    const fb = all.match(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.me)\/\S+/i);
+    if (fb) setListingUrl(fb[0].startsWith("http") ? fb[0] : `https://${fb[0]}`);
+    else setPasted(all.slice(0, 3000));
+    let site = "another app";
+    try { if (shared.url) site = new URL(shared.url).hostname.replace(/^www\./, ""); } catch {}
+    setFromExt({ site, title: shared.title || "", confidence: "low", shared: true, link: !!fb });
+    setTimeout(() => toolRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 200);
+  }, []);
+
   const setC = (k) => (e) => setCar((c) => ({ ...c, [k]: e.target.value }));
+
+  // VIN → NHTSA decode (free public data): fills empty fields, notes recalls.
+  async function decodeCarVin() {
+    const vin = car.vin.trim();
+    if (!vin) return;
+    setVinNote({ ok: true, text: "Checking with NHTSA…" });
+    try {
+      const r = await fetch(`/api/vin/${encodeURIComponent(vin)}`);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { setVinNote({ ok: false, text: d.detail || "Couldn't decode that VIN." }); return; }
+      const v = d.vin;
+      setCar((c) => ({ ...c, vin: v.vin, year: c.year || String(v.year || ""), make: c.make || v.make, model: c.model || v.model, trim: c.trim || v.trim }));
+      const spec = [v.year, v.make, v.model, v.trim].filter(Boolean).join(" ");
+      const listed = [car.year, car.make].filter(Boolean).join(" ");
+      const mismatch = car.year && v.year && Number(car.year) !== v.year;
+      const rc = d.recalls?.count;
+      setVinNote({
+        ok: v.checkDigitValid && !mismatch,
+        text: !v.checkDigitValid
+          ? `Decodes to a ${spec}, but the VIN fails its check digit — it was mistyped or isn't real.`
+          : mismatch
+          ? `This VIN is a ${spec}, not a ${listed}. Ask the seller why before going further.`
+          : `${spec}${v.engine ? ` · ${v.engine}` : ""}${rc != null ? ` · ${rc} recall campaign${rc === 1 ? "" : "s"} for this model year` : ""}.`,
+      });
+    } catch {
+      setVinNote({ ok: false, text: "Couldn't reach NHTSA — try again." });
+    }
+  }
   const setI = (k) => (e) => setItem((c) => ({ ...c, [k]: e.target.value }));
   const setSa = (k) => (e) => setSal((c) => ({ ...c, [k]: e.target.value }));
   const busy = phase === "market" || phase === "repairs";
@@ -1053,6 +1127,13 @@ export default function Lowballer() {
 
   function handleAuthRequired() {
     setShowSignIn(true);
+    setPhase("idle");
+  }
+
+  // Free appraisal used up: nothing was run or charged — offer Pro.
+  function handleProRequired() {
+    setFreeLeft(0);
+    setShowPaywall(true);
     setPhase("idle");
   }
 
@@ -1127,7 +1208,7 @@ export default function Lowballer() {
     try {
       const schema =
         mode === "car"
-          ? `Respond ONLY with compact JSON, no markdown: {"year":string,"make":string,"model":string,"trim":string,"mileage":string,"asking":string,"location":string,"seller":"private"|"dealer","issues":string,"desc":string,"error":string}. "" for unknown. Only set "error" if listing details truly could not be obtained.`
+          ? `Respond ONLY with compact JSON, no markdown: {"year":string,"make":string,"model":string,"trim":string,"vin":string,"mileage":string,"asking":string,"location":string,"seller":"private"|"dealer","issues":string,"desc":string,"error":string}. "" for unknown. Only set "error" if listing details truly could not be obtained.`
           : mode === "item"
           ? `Respond ONLY with compact JSON, no markdown: {"name":string,"brand":string,"condition":string,"asking":string,"issues":string,"desc":string,"error":string}. "name"=specific product incl model number if visible. "" for unknown. Only set "error" if listing details truly could not be obtained.`
           : `Respond ONLY with compact JSON, no markdown: {"year":string,"make":string,"model":string,"trim":string,"mileage":string,"damage":string,"runs":string,"title":string,"bid":string,"desc":string,"error":string}. "" for unknown. Only set "error" if lot details truly could not be obtained.`;
@@ -1157,6 +1238,7 @@ export default function Lowballer() {
       } else if (mode === "car") {
         setCar((c) => ({
           ...c, year: j.year || c.year, make: j.make || c.make, model: j.model || c.model, trim: j.trim || c.trim,
+          vin: String(j.vin || c.vin || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 17),
           mileage: String(j.mileage || c.mileage).replace(/[^0-9]/g, ""),
           asking: String(j.asking || c.asking).replace(/[^0-9]/g, ""),
           location: j.location || c.location,
@@ -1176,6 +1258,7 @@ export default function Lowballer() {
       } else {
         setSal((c) => ({
           ...c, year: j.year || c.year, make: j.make || c.make, model: j.model || c.model, trim: j.trim || c.trim,
+          vin: String(j.vin || c.vin || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 17),
           mileage: String(j.mileage || c.mileage).replace(/[^0-9]/g, ""),
           damage: j.damage || c.damage, runs: j.runs || c.runs, title: j.title || c.title,
           bid: String(j.bid || c.bid).replace(/[^0-9]/g, ""),
@@ -1205,7 +1288,7 @@ export default function Lowballer() {
           listing: {
             year: car.year, make: car.make, model: car.model, trim: car.trim, mileage: car.mileage,
             asking: car.asking, location: car.location, seller: car.seller,
-            issues: car.issues, desc: car.desc, text: pasted,
+            issues: car.issues, desc: car.desc, text: pasted, vin: car.vin.trim() || undefined,
           },
           images: images.map(({ data, type }) => ({ data, type })),
         },
@@ -1213,6 +1296,7 @@ export default function Lowballer() {
       handleRun(r, "car");
     } catch (e) {
       if (e.needsAuth) return handleAuthRequired();
+      if (e.limit) return handleProRequired();
       if (e.rateLimited || e.userFacing) { setError(e.message); setPhase("error"); return; }
       console.error(e);
       setError("Analysis failed mid-search. Run it again.");
@@ -1234,6 +1318,7 @@ export default function Lowballer() {
       handleRun(f, "item");
     } catch (e) {
       if (e.needsAuth) return handleAuthRequired();
+      if (e.limit) return handleProRequired();
       if (e.rateLimited) { setError(e.message); setPhase("error"); return; }
       console.error(e);
       setError("Analysis failed mid-search. Run it again.");
@@ -1257,6 +1342,7 @@ export default function Lowballer() {
       handleRun(r, "salvage");
     } catch (e) {
       if (e.needsAuth) return handleAuthRequired();
+      if (e.limit) return handleProRequired();
       if (e.rateLimited) { setError(e.message); setPhase("error"); return; }
       console.error(e);
       setError("Analysis failed mid-search. Run it again.");
@@ -1286,17 +1372,20 @@ export default function Lowballer() {
   function handleRun(r, m) {
     setPro(r.pro);
     setResultId(r.resultId || null);
-    if (r.locked) setLockedRun({ id: r.resultId, mode: m, teaser: r.teaser, price: r.price, instant: false });
+    if (r.locked) setLockedRun({ id: r.resultId, mode: m, teaser: r.teaser, instant: false });
     else applyResult(m, m === "car" ? r.analysis : r.json);
+    if (r.freePreview) {
+      setFreeLeft(0);
+      setUnlockNotice({ text: "That was your free appraisal. Go Pro for unlimited — one good lowball pays for months." });
+    }
     setPhase("done");
   }
 
-  // Reopens a stored result by id — after the Stripe redirect, after going
-  // Pro, or when checkout says it's already paid.
-  async function openResult(id, unlockSession) {
+  // Reopens a stored result by id — after signing in, after going Pro, or
+  // from My deals / the board.
+  async function openResult(id, notice) {
     try {
-      const q = unlockSession ? `?unlock_session=${encodeURIComponent(unlockSession)}` : "";
-      const r = await fetch(`/api/result/${encodeURIComponent(id)}${q}`);
+      const r = await fetch(`/api/result/${encodeURIComponent(id)}`);
       const d = await r.json().catch(() => ({}));
       if (!r.ok) { setUnlockNotice({ text: d.detail || "That appraisal couldn't be found — run it again.", warn: true }); return; }
       const m = d.mode;
@@ -1310,10 +1399,9 @@ export default function Lowballer() {
       if (d.paid) {
         applyResult(m, d.result);
         setLockedRun(null);
-        setUnlockNotice(unlockSession ? { text: "Unlocked ✓ — here's your full appraisal." } : null);
+        setUnlockNotice(notice ? { text: notice } : null);
       } else {
-        setLockedRun({ id, mode: m, teaser: d.teaser, price: d.price, instant: true });
-        if (unlockSession) setUnlockNotice({ text: "Your payment is still processing. Refresh in a moment and it'll unlock.", warn: true });
+        setLockedRun({ id, mode: m, teaser: d.teaser, instant: true });
       }
       setPhase("done");
     } catch {
@@ -1321,23 +1409,36 @@ export default function Lowballer() {
     }
   }
 
-  async function unlockResult() {
-    if (!lockedRun) return;
+  // Spends the free appraisal on a result run while signed out.
+  async function revealFree(id) {
     setUnlockBusy(true);
     try {
-      const r = await fetch("/api/unlock", {
+      const r = await fetch("/api/free-preview", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ resultId: lockedRun.id }),
+        body: JSON.stringify({ resultId: id }),
       });
       const d = await r.json().catch(() => ({}));
-      if (d.url) { window.location.href = d.url; return; } // stays "busy" through the redirect
-      if (d.paid) await openResult(lockedRun.id);
-      else setUnlockNotice({ text: d.detail || "Checkout couldn't start — try again.", warn: true });
+      if (r.status === 401) { setShowSignIn(true); }
+      else if (r.status === 402) { await openResult(id); setFreeLeft(0); setShowPaywall(true); }
+      else if (d.paid) { await openResult(id, "Your free appraisal ✓ — go Pro any time for unlimited."); refreshMe(); }
+      else setUnlockNotice({ text: d.detail || "Couldn't open that appraisal — try again.", warn: true });
     } catch {
-      setUnlockNotice({ text: "Checkout couldn't start — try again.", warn: true });
+      setUnlockNotice({ text: "Couldn't open that appraisal — try again.", warn: true });
     }
     setUnlockBusy(false);
+  }
+
+  function freeFromLocked() {
+    if (!lockedRun) return;
+    if (!email) {
+      // Signing in happens through an emailed link; pick this result back up
+      // when it lands (see the auth=ok handler).
+      store.set("lb_pending_free", { id: lockedRun.id, at: Date.now() });
+      setShowSignIn(true);
+      return;
+    }
+    revealFree(lockedRun.id);
   }
 
   function goProFromLocked() {
@@ -1718,7 +1819,8 @@ export default function Lowballer() {
               <div style={{ fontFamily: mono, fontSize: 11, color: C.sub }}>…</div>
             ) : email ? (
               <>
-                <span className={`badge ${pro ? "pro" : ""}`}>{pro ? "PRO" : `${money(unlockPrice)} / result`}</span>
+                <a className="nav-link" href="/board" style={{ textDecoration: "none" }}>Board</a>
+                <span className={`badge ${pro ? "pro" : ""}`}>{pro ? "PRO" : freeLeft > 0 ? "1 free appraisal" : "Free plan"}</span>
                 <span className="hide-sm" style={{ fontSize: 12, color: C.sub, maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{email}</span>
                 <button className="btn btn-ghost lift" style={{ padding: "7px 12px", fontSize: 12.5, borderRadius: 10 }} onClick={signOut}>Sign out</button>
               </>
@@ -1756,10 +1858,14 @@ export default function Lowballer() {
               background: fromExt.confidence === "high" ? "rgba(61,220,151,.08)" : fromExt.confidence === "medium" ? "rgba(255,181,71,.08)" : "rgba(110,146,255,.1)",
               border: `1px solid ${fromExt.confidence === "high" ? "rgba(61,220,151,.3)" : fromExt.confidence === "medium" ? "rgba(255,181,71,.3)" : "rgba(110,146,255,.35)"}`,
             }}>
-              <strong>Imported from {fromExt.site}</strong>
+              <strong>{fromExt.shared ? "Shared from" : "Imported from"} {fromExt.site}</strong>
               {fromExt.title ? ` — ${fromExt.title.slice(0, 70)}` : ""}
               <div style={{ marginTop: 4, color: C.sub }}>
-                {fromExt.confidence === "high"
+                {fromExt.shared
+                  ? fromExt.link
+                    ? "The link is in the box below — press “Load listing” to read it."
+                    : "What you shared is pasted below. Hit “Read listing” to fill the fields, or add screenshots for a better read."
+                  : fromExt.confidence === "high"
                   ? "Fields filled from the listing's structured data. Run the appraisal when ready."
                   : fromExt.confidence === "medium"
                   ? "Some fields came from page text — give them a quick check before running."
@@ -1858,11 +1964,18 @@ export default function Lowballer() {
                   <input className="in" value={car.mileage} onChange={setC("mileage")} placeholder="Mileage" inputMode="numeric" />
                   <input className="in" value={car.asking} onChange={setC("asking")} placeholder="Asking price *" inputMode="numeric" />
                   <input className="in" value={car.location} onChange={setC("location")} placeholder="Location" />
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input className="in" value={car.vin} onChange={(e) => { setC("vin")(e); setVinNote(null); }} onBlur={() => car.vin.trim().length === 17 && !vinNote && decodeCarVin()} placeholder="VIN (optional)" autoCapitalize="characters" spellCheck={false} style={{ flex: 1, fontFamily: mono, minWidth: 0 }} />
+                    <button type="button" className="btn btn-ghost" style={{ padding: "0 12px", fontSize: 12.5, borderRadius: 10 }} onClick={decodeCarVin} disabled={!car.vin.trim()}>Check</button>
+                  </div>
                   <select className="in" value={car.seller} onChange={setC("seller")}>
                     <option value="private">Private party</option>
                     <option value="dealer">Dealership</option>
                   </select>
                 </div>
+                {vinNote && (
+                  <div style={{ marginTop: 8, fontSize: 12.5, color: vinNote.ok ? C.sub : C.amber }}>{vinNote.text}</div>
+                )}
                 <div style={{ marginTop: 10 }}>
                   <textarea className="in" value={car.issues} onChange={setC("issues")} placeholder="Known issues / needed repairs (auto-filled from listing)" />
                 </div>
@@ -1920,7 +2033,7 @@ export default function Lowballer() {
           <div ref={resultsRef} style={{ scrollMarginTop: 72 }} />
 
           {lockedRun && lockedRun.mode === mode && (
-            <LockedPreview run={lockedRun} busy={unlockBusy} onUnlock={unlockResult} onPro={goProFromLocked} share={<ShareButton resultId={lockedRun.id} />} />
+            <LockedPreview run={lockedRun} busy={unlockBusy} signedIn={!!email} freeLeft={freeLeft} onFree={freeFromLocked} onPro={goProFromLocked} share={<ShareButton resultId={lockedRun.id} />} />
           )}
 
           {mode === "car" && vehicle && (
@@ -2035,19 +2148,21 @@ export default function Lowballer() {
 
       {/* PRICING */}
       <section ref={priceRef} className="sec wrap">
-        <h2>Pay for the answer, not the app.</h2>
-        <p className="sub">Every appraisal gives you a free preview. Unlock the one you need, or go unlimited.</p>
+        <h2>Try one free. Then go unlimited.</h2>
+        <p className="sub">Your first full appraisal is free — no card. After that, Pro is one flat price.</p>
         <div className="plans">
           <div className="plan">
-            <div className="lbl">Per result</div>
-            <div className="price">{money(unlockPrice)}</div>
+            <div className="lbl">Free</div>
+            <div className="price">$0</div>
             <ul>
               <li>One full appraisal</li>
-              <li>Free preview before you pay</li>
               <li>Car, any item, or Copart lot</li>
               <li>Your exact offer + seller message</li>
+              <li>Sign in with your email — no password</li>
             </ul>
-            <div className="note" style={{ fontFamily: mono, fontSize: 12 }}>{pro ? "Included in Pro" : "No account needed"}</div>
+            <div className="note" style={{ fontFamily: mono, fontSize: 12 }}>
+              {pro ? "Included in Pro" : email ? (freeLeft > 0 ? "Your free appraisal is ready" : "Free appraisal used") : "No card needed"}
+            </div>
           </div>
           <div className="plan pro">
             <span className="tag">FOR FLIPPERS</span>
@@ -2079,7 +2194,7 @@ export default function Lowballer() {
           <div className="modal">
             <h3>Go Pro — $30/mo</h3>
             <p style={{ fontSize: 14, color: C.sub, margin: "10px 0 16px", lineHeight: 1.5 }}>
-              Unlimited appraisals across all three modes. Cancel anytime from your Stripe receipt email.
+              {email && freeLeft === 0 && !pro ? "You've used your free appraisal. " : ""}Unlimited appraisals across all three modes. Cancel anytime from your Stripe receipt email.
             </p>
             <button className="btn btn-accent btn-block lift" disabled={checkoutBusy} onClick={startCheckout}>
               {checkoutBusy ? "Opening checkout…" : "Continue to secure checkout"}

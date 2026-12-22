@@ -2,9 +2,14 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { rateLimit, clientKey, dailyBudgetOk } from "@/lib/rateLimit";
-import { callAnthropic, webSearchTool, upstreamFailure, responseText, extractJson } from "@/lib/anthropic";
+import { completeJson, fromAnthropicContent } from "@/lib/ai";
+import { anyObject, extractFields, itemResearch, salvageResearch } from "@/lib/ai/schemas";
+import { isPro } from "@/lib/entitlements";
+import { recordAppraisal } from "@/lib/os/deals";
+import { storePhotos } from "@/lib/storage/photos";
 import { parseVehicleRequest, runVehicleAnalysis } from "@/lib/vehicleAnalysis";
-import { saveResult, UNLOCK_PRICE_CENTS } from "@/lib/lockedResults";
+import { saveResult } from "@/lib/lockedResults";
+import { claimPreview, refundPreview } from "@/lib/freePreview";
 import { parseItemListing, parseSalvageListing, itemResearchPrompt, salvageResearchPrompt } from "@/lib/prompts";
 import { computeDeal } from "@/lib/dealMath";
 
@@ -34,19 +39,18 @@ export const maxDuration = 180; // web search + (rarely) a corrective retry can 
  * Full (Pro) results also carry `deal`: the offer / verdict computed by
  * lib/dealMath.js, so clients don't re-implement it.
  *
- * Pay-per-result: any research call (web search, or the vehicle analysis)
- * by a non-Pro user is a paid result. It runs in full, but the result is
- * stored server-side and only a teaser comes back until it's unlocked for
- * UNLOCK_PRICE_CENTS via /api/unlock. The server decides this, not the
- * client — a "count: false" flag can't get research results out for free.
- * Plain extraction (no search) stays open and unlocked.
+ * One free appraisal, then Pro (lib/freePreview.ts). For a research call
+ * (web search, or the vehicle analysis) by a non-Pro user:
+ *  - signed in, free appraisal left → it's claimed before the run (refunded
+ *    if the run fails) and the full result comes back with `freePreview`;
+ *  - signed in, none left → 402 `pro_required` before anything is spent;
+ *  - signed out → the run happens but is stored locked: only a teaser comes
+ *    back, and signing in spends the free appraisal on it
+ *    (POST /api/free-preview).
+ * The server decides this, not the client. Plain extraction (no search)
+ * stays open and unlocked.
  */
 export async function POST(req) {
-  const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json({ error: "Server missing ANTHROPIC_API_KEY" }, { status: 500 });
-  }
-
   // Blanket per-IP cap on every call, since extraction is open to anonymous
   // callers. Cheap, so check it before touching the DB or Anthropic.
   const ip = clientKey(req);
@@ -90,7 +94,8 @@ export async function POST(req) {
   const research = isVehicle || !!useSearch;
 
   const user = await getCurrentUser();
-  const pro = user ? user.subscriptionStatus === "active" || user.subscriptionStatus === "trialing" : false;
+  const pro = await isPro(user);
+  const ctx = { route: "appraise", userId: user?.id, ip, pro };
 
   if (research) {
     if (user) {
@@ -104,14 +109,16 @@ export async function POST(req) {
       }
     }
     if (!pro) {
-      // Locked runs cost us a full analysis before anyone pays, so bound
-      // them per IP and across everyone per day.
-      const daily = await rateLimit(`locked-ip:${ip}`, { max: 8, windowMs: 24 * 60 * 60 * 1000 });
-      if (!daily.ok) {
-        return NextResponse.json(
-          { error: "rate_limited", detail: "That's today's limit for new appraisals. Unlock one you've already run, or go Pro for unlimited." },
-          { status: 429 }
-        );
+      // Signed-out runs cost a full analysis that only pays off if they sign
+      // in, so bound them per IP and across everyone per day.
+      if (!user) {
+        const daily = await rateLimit(`locked-ip:${ip}`, { max: Number(process.env.ANON_DAILY_PER_IP) || 3, windowMs: 24 * 60 * 60 * 1000 });
+        if (!daily.ok) {
+          return NextResponse.json(
+            { error: "rate_limited", detail: "That's today's limit without an account. Sign in to see your free appraisal, or go Pro for unlimited." },
+            { status: 429 }
+          );
+        }
       }
       if (!(await dailyBudgetOk("locked", Number(process.env.LOCKED_DAILY_CAP) || 300))) {
         return NextResponse.json({ error: "busy", detail: "Appraisals are busy right now — try again later." }, { status: 503 });
@@ -119,28 +126,44 @@ export async function POST(req) {
     }
   }
 
+  // Signed in without Pro: this run is the free appraisal, or nothing.
+  const freeRun = research && !pro && !!user;
+  if (freeRun && !(await claimPreview(user.id))) {
+    return NextResponse.json(
+      { error: "pro_required", detail: "You've used your free appraisal. Go Pro for unlimited appraisals." },
+      { status: 402 }
+    );
+  }
+  const fail = async (failure) => {
+    if (freeRun) await refundPreview(user.id);
+    return NextResponse.json(failure.body, { status: failure.http });
+  };
+
   let result;
+  let usage = null;
+  let sources = [];
   if (isVehicle) {
-    const out = await runVehicleAnalysis({ apiKey, listing: vehicle.listing, images: vehicle.images });
-    if (!out.ok) return NextResponse.json(out.failure.body, { status: out.failure.http });
+    const out = await runVehicleAnalysis({ listing: vehicle.listing, images: vehicle.images, ctx });
+    if (!out.ok) return fail(out.failure);
     result = out.analysis;
+    usage = out.usage;
+    sources = result?.meta?.sources_found || [];
   } else {
-    const res = await callAnthropic({
-      apiKey,
-      messages: [{ role: "user", content }],
-      tools: useSearch ? [webSearchTool()] : undefined,
+    const messages = [{ role: "user", content: fromAnthropicContent(content) || "" }];
+    const out = await completeJson({
+      task: useSearch ? "research" : "extract",
+      messages,
+      search: useSearch ? { maxUses: 6 } : undefined,
       maxTokens: useSearch ? 3000 : 1500,
+      schema: !useSearch ? extractFields : mode === "item" ? itemResearch : mode === "salvage" ? salvageResearch : anyObject,
+      invalid: { http: 502, body: { error: "Could not parse AI response" } },
+      ctx,
     });
-    if (!res.ok) {
-      const f = upstreamFailure(res.status, res.data);
-      return NextResponse.json(f.body, { status: f.http });
-    }
-    const parsed = extractJson(responseText(res.data));
-    if (parsed.error) {
-      const noJson = parsed.error.startsWith("no JSON");
-      return NextResponse.json({ error: noJson ? "No JSON in AI response" : "Could not parse AI response" }, { status: 502 });
-    }
-    result = parsed.value;
+    if (!out.ok) return fail(out.failure);
+    result = out.value;
+    const c = out.completion;
+    usage = { provider: c.provider, model: c.model, tokensIn: c.tokensIn, tokensOut: c.tokensOut, costMicros: c.costMicros };
+    sources = c.sources;
   }
 
   // Usage history for signed-in accounts; a failure here shouldn't fail the run.
@@ -148,20 +171,35 @@ export async function POST(req) {
     await prisma.appraisal.create({ data: { userId: user.id, mode } }).catch((e) => console.error("appraisal row:", e));
   }
 
-  if (research && !pro) {
-    const { id, teaser } = await saveResult({ mode, result, inputs: body.inputs, userId: user?.id });
-    return NextResponse.json({ locked: true, resultId: id, mode, teaser, price: UNLOCK_PRICE_CENTS, pro: false });
+  // Every signed-in research run becomes a Deal (+ a versioned Analysis) in
+  // Postgres; `dealId` in the body re-analyzes an existing deal. Fails soft.
+  const saveDeal = async ({ resultId, locked, teaser, deal }) => {
+    if (!research || !user) return null;
+    const dealId = await recordAppraisal({
+      userId: user.id, mode, result, teaser, inputs: body.inputs, deal, resultId, locked, usage, sources,
+      sourceType: typeof body.sourceType === "string" ? body.sourceType.slice(0, 20) : "appraisal",
+      dealId: typeof body.dealId === "string" ? body.dealId : null,
+    });
+    if (dealId && isVehicle && vehicle.images?.length) await storePhotos(user.id, dealId, vehicle.images);
+    return dealId;
+  };
+
+  if (research && !pro && !user) {
+    const { id, teaser } = await saveResult({ mode, result, inputs: body.inputs, userId: null });
+    return NextResponse.json({ locked: true, resultId: id, mode, teaser, signIn: true, pro: false });
   }
-  // Pro results are stored too (already paid), so they get an id for the
-  // negotiation coach, share cards and the saved-deals list. A storage
-  // hiccup shouldn't cost a Pro user their result.
+  // Pro and free-appraisal results are stored already paid, so they get an
+  // id for the negotiation coach, share cards and the saved-deals list. A
+  // storage hiccup shouldn't cost anyone their result.
   let resultId = null;
   if (research) {
-    resultId = await saveResult({ mode, result, inputs: body.inputs, userId: user?.id, paid: true })
+    resultId = await saveResult({ mode, result, inputs: body.inputs, userId: user?.id, paid: true, via: pro ? "pro" : "free" })
       .then((r) => r.id)
-      .catch((e) => { console.error("save pro result:", e); return null; });
+      .catch((e) => { console.error("save result:", e); return null; });
   }
   const deal = research ? computeDeal(mode, result, body.inputs || {}) : undefined;
-  if (isVehicle) return NextResponse.json({ analysis: result, pro, resultId, deal });
-  return NextResponse.json({ json: result, pro, resultId, deal });
+  const dealId = await saveDeal({ resultId, locked: false, deal });
+  const extra = freeRun ? { freePreview: true } : {};
+  if (isVehicle) return NextResponse.json({ analysis: result, pro, resultId, dealId, deal, ...extra });
+  return NextResponse.json({ json: result, pro, resultId, dealId, deal, ...extra });
 }
