@@ -28,12 +28,15 @@ model User {
   photos          Photo[]
   usageEvents     UsageEvent[]
   inboundMessages InboundMessage[]
+  ledger          LedgerEntry[]
 
   // Lowballer OS, Phase 2
   inboundToken String? @unique // deals+<token>@<INBOUND_DOMAIN> forwards alerts in
   homeText     String? // pickup distances are measured from here
   homeLat      Float?
   homeLng      Float?
+  finder          Json? // Finder settings (lib/finder/settings.ts)
+  savedSearches   SavedSearch[]
 }
 
 model Session {
@@ -88,11 +91,11 @@ model Entitlement {
 
 // A tracked listing, managed through its whole life (lib/os/states.ts).
 model Deal {
-  id              String      @id @default(cuid())
+  id              String        @id @default(cuid())
   userId          String
-  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   vertical        String // car | salvage | goods | realestate
-  state           String      @default("watching")
+  state           String        @default("watching")
   title           String
   sourceType      String // paste | link | photo | share | extension | email | csv | vin | appraisal
   sourceUrl       String?
@@ -108,14 +111,29 @@ model Deal {
   vin             String?
   facts           Json? // { vin, recalls, complaints, distance, ebay } — each with its source + fetchedAt
   flip            Json? // the user's flip-calculator inputs (cents)
-  createdAt       DateTime    @default(now())
-  updatedAt       DateTime    @updatedAt
+  // Operate (Phase 3): set by the user's own moves (acquired / listed / sold)
+  acquiredAt      DateTime?
+  listedAt        DateTime?
+  listPriceCents  Int?
+  listedOn        String? // channel id from lib/sources/fees.ts
+  soldAt          DateTime?
+  soldCents       Int?
+  recon           Json? // checklist: [{ id, text, done }]
+  // Finder (lib/finder): pasted listings with comps and per-deal costs
+  category        String?
+  comps           Json? // [{ id, priceCents, source: manual | ebay_active, title?, url?, note?, addedAt }]
+  costs           Json? // { shippingCents?, travelCents?, repairsCents?, estimateAtBuy? }
+  sample          Boolean       @default(false) // sample data, removable in one click
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
   analyses        Analysis[]
   events          DealEvent[]
   photos          Photo[]
+  ledger          LedgerEntry[]
 
   @@index([userId, state])
   @@index([userId, updatedAt])
+  @@index([userId, sourceUrl])
 }
 
 // Append-only activity log: every user, agent and system action on a Deal.
@@ -219,4 +237,43 @@ model InboundMessage {
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
+}
+
+// Money in and out of a deal, entered by the user (or written by their own
+// acquired / sold moves). Amounts are positive cents; `kind` says which way
+// (sale is income, refund reduces costs, everything else is a cost).
+model LedgerEntry {
+  id          String   @id @default(cuid())
+  dealId      String
+  deal        Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind        String // purchase | buyer_fees | tax | title | parts | labor | transport | storage | selling_fees | shipping | other | sale | refund
+  amountCents Int
+  note        String?
+  occurredAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  @@index([userId, occurredAt])
+  @@index([dealId])
+}
+
+// Finder saved searches: each opens the matching Marketplace search in a new tab.
+model SavedSearch {
+  id                  String   @id @default(cuid())
+  userId              String
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name                String
+  keyword             String?
+  category            String?
+  minPriceCents       Int?
+  maxPriceCents       Int?
+  locationText        String?
+  marketplaceLocation String?
+  zip                 String?
+  radiusMiles         Int?
+  sample              Boolean  @default(false)
+  createdAt           DateTime @default(now())
+
+  @@index([userId])
 }

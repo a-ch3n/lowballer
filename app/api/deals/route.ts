@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { dealSummary } from "@/lib/os/deals";
+import { applyScanToDeal, guessVertical, isFacebookLink, scanListing, type Scanned } from "@/lib/os/linkScan";
 import { isState } from "@/lib/os/states";
 import { clientKey, rateLimit } from "@/lib/rateLimit";
 
@@ -34,8 +35,11 @@ export async function GET(req: Request) {
   return NextResponse.json({ deals: deals.map(dealSummary) });
 }
 
-/** POST /api/deals { title, vertical, url?, askingCents?, location? } → a
- *  Watching deal, for a listing the user wants to track before analyzing. */
+/** POST /api/deals { title, vertical, url?, askingCents?, location?, scan? } →
+ *  a Watching deal, for a listing the user wants to track before analyzing.
+ *  With `scan: true` and a Facebook link, the listing is read first (link
+ *  scan, lib/os/linkScan.ts) and its title / price / location / photos fill
+ *  the deal; `title` is optional then. */
 export async function POST(req: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "auth" }, { status: 401 });
@@ -44,9 +48,16 @@ export async function POST(req: Request) {
   await rateLimit(`deals-ip:${clientKey(req)}`, { max: 300, windowMs: 60 * 60 * 1000 });
 
   const b = (await req.json().catch(() => null)) as any;
-  const title = typeof b?.title === "string" ? b.title.trim().slice(0, 200) : "";
+  let scanned: Scanned | null = null;
+  if (b?.scan && isFacebookLink(b?.url)) {
+    const out = await scanListing({ user, ip: clientKey(req), url: b.url });
+    if (!out.ok) return NextResponse.json(out.body, { status: out.http });
+    scanned = out.value;
+    if (scanned.listing.url) b.url = scanned.listing.url;
+  }
+  const title = (typeof b?.title === "string" && b.title.trim() ? b.title.trim() : scanned?.listing.title || "").slice(0, 200);
   if (!title) return NextResponse.json({ error: "bad_request", detail: "Give the deal a title." }, { status: 400 });
-  const vertical = VERTICALS.includes(b?.vertical) ? b.vertical : "goods";
+  const vertical = VERTICALS.includes(b?.vertical) ? b.vertical : await guessVertical(title);
   let sourceUrl: string | null = null;
   if (typeof b?.url === "string" && b.url.trim()) {
     try {
@@ -61,13 +72,14 @@ export async function POST(req: Request) {
       vertical,
       state: "watching",
       title,
-      sourceType: sourceUrl ? "link" : "paste",
+      sourceType: scanned ? "link_scan" : sourceUrl ? "link" : "paste",
       sourceUrl,
       askingCents: Number.isInteger(asking) && asking > 0 && asking < 1e11 ? asking : null,
       locationText: typeof b?.location === "string" ? b.location.slice(0, 120) : null,
-      events: { create: { actor: "user", type: "created", payload: { from: "manual" } } },
+      events: { create: { actor: "user", type: "created", payload: { from: scanned ? "link_scan" : "manual" } } },
     },
     include: { analyses: { take: 0 } },
   });
+  if (scanned) await applyScanToDeal(user.id, deal.id, scanned);
   return NextResponse.json({ deal: dealSummary(deal) });
 }

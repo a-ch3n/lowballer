@@ -82,7 +82,7 @@ export type ListingResponse = {
 /** A tracked deal on the board (GET /api/deals). Money in cents.
  *  (`Deal` above is the offer math for one result.) */
 export type DealState =
-  | 'watching' | 'analyzed' | 'offer_sent' | 'negotiating' | 'won' | 'lost'
+  | 'watching' | 'analyzed' | 'contacted' | 'offer_sent' | 'negotiating' | 'won' | 'lost'
   | 'acquired' | 'reconditioning' | 'listed' | 'sold' | 'closed';
 
 export type BoardDeal = {

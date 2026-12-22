@@ -3,19 +3,20 @@ import { useCallback, useMemo, useState } from 'react';
 import { Platform, RefreshControl, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Button, Card, Chip, Note, Segmented, T, Tap } from '@/components/ui';
+import { Button, Card, Chip, Field, Note, Segmented, T, Tap } from '@/components/ui';
 import { C, Space } from '@/constants/theme';
 import { api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { fmt } from '@/lib/format';
 import type { BoardDeal as Deal, DealState } from '@/lib/types';
 
-/* Deals: the same board as lowballer.org/board, as a list. Moves are
+/* Deals: the same deals as lowballer.org/os, as a list. Moves are
    validated by the server's state machine; nothing here contacts a seller,
-   bids or buys. */
+   bids or buys. "Track a listing" reads a Facebook Marketplace link through
+   the server's link scan and saves it as a Watching deal. */
 
 const LABEL: Record<DealState, string> = {
-  watching: 'Watching', analyzed: 'Analyzed', offer_sent: 'Offer sent', negotiating: 'Negotiating', won: 'Won', lost: 'Lost',
+  watching: 'Watching', analyzed: 'Analyzed', contacted: 'Contacted', offer_sent: 'Offer sent', negotiating: 'Negotiating', won: 'Won', lost: 'Lost',
   acquired: 'Acquired', reconditioning: 'Recon', listed: 'Listed', sold: 'Sold', closed: 'Closed',
 };
 const VERDICT = { good: C.green, fair: C.amber, bad: C.red } as const;
@@ -71,6 +72,10 @@ export default function DealsScreen() {
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<Filter>('open');
   const [error, setError] = useState<string | null>(null);
+  const [trackUrl, setTrackUrl] = useState('');
+  const [tracking, setTracking] = useState(false);
+  const [trackNote, setTrackNote] = useState<{ text: string; tone?: 'warn' } | null>(null);
+  const isFb = /(?:^|[\s/.])(?:facebook\.com|fb\.com|fb\.me)\//i.test(trackUrl);
 
   const load = useCallback(async () => {
     if (!me.email) { setDeals([]); return; }
@@ -100,6 +105,24 @@ export default function DealsScreen() {
     }
   }
 
+  async function track() {
+    if (!isFb) { setTrackNote({ text: 'Paste a Facebook Marketplace link (or use Share → Lowballer from the Facebook app).', tone: 'warn' }); return; }
+    setTracking(true);
+    setTrackNote(null);
+    try {
+      const r = await api<{ deal: Deal }>('/api/deals', { body: { url: trackUrl.trim(), scan: true } });
+      setDeals((cur) => [r.deal, ...(cur || [])]);
+      setTrackUrl('');
+      setFilter('open');
+      setTrackNote({ text: `Tracking “${r.deal.title}”${r.deal.askingCents ? ` · asking ${cents(r.deal.askingCents)}` : ''}.` });
+    } catch (e) {
+      const err = e as ApiError;
+      setTrackNote({ text: err.status === 402 ? 'Reading Marketplace links is a Pro feature.' : err.message, tone: 'warn' });
+    } finally {
+      setTracking(false);
+    }
+  }
+
   const shown = useMemo(
     () => (deals || []).filter((d) => (filter === 'all' ? true : filter === 'open' ? isOpen(d.state) : !isOpen(d.state))),
     [deals, filter]
@@ -118,6 +141,27 @@ export default function DealsScreen() {
           </Card>
         ) : (
           <>
+            {me.linkScan !== 'off' && (
+              <Card style={{ gap: Space.sm }}>
+                <T kind="label">Track a listing</T>
+                <View style={{ flexDirection: 'row', gap: Space.sm, alignItems: 'center' }}>
+                  <Field
+                    value={trackUrl}
+                    onChangeText={setTrackUrl}
+                    placeholder="Paste a Facebook Marketplace link"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    editable={me.linkScan === 'on'}
+                    onSubmitEditing={track}
+                    style={{ flex: 1 }}
+                  />
+                  <Button label={tracking ? 'Reading…' : 'Track'} busy={tracking} disabled={tracking || !trackUrl.trim() || me.linkScan !== 'on'} onPress={track} />
+                </View>
+                {me.linkScan === 'pro_only' && <Note>Reading Marketplace links is a Pro feature.</Note>}
+                {trackNote && <Note tone={trackNote.tone}>{trackNote.text}</Note>}
+              </Card>
+            )}
             <Segmented value={filter} options={[['open', 'Open'], ['done', 'Done'], ['all', 'All']]} onChange={setFilter} />
             {error && <Note tone="bad">{error}</Note>}
             {deals && !shown.length && (

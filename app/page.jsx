@@ -1819,7 +1819,7 @@ export default function Lowballer() {
               <div style={{ fontFamily: mono, fontSize: 11, color: C.sub }}>…</div>
             ) : email ? (
               <>
-                <a className="nav-link" href="/board" style={{ textDecoration: "none" }}>Board</a>
+                <a className="nav-link" href="/os" style={{ textDecoration: "none" }}>Workspace</a>
                 <span className={`badge ${pro ? "pro" : ""}`}>{pro ? "PRO" : freeLeft > 0 ? "1 free appraisal" : "Free plan"}</span>
                 <span className="hide-sm" style={{ fontSize: 12, color: C.sub, maxWidth: 150, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{email}</span>
                 <button className="btn btn-ghost lift" style={{ padding: "7px 12px", fontSize: 12.5, borderRadius: 10 }} onClick={signOut}>Sign out</button>

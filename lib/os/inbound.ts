@@ -39,7 +39,7 @@ const PATTERNS: { re: RegExp; canon: (m: RegExpMatchArray) => string; vertical?:
   { re: /iaai\.com\/VehicleDetail\/(\d{6,})/i, canon: (m) => `https://www.iaai.com/VehicleDetail/${m[1]}`, vertical: "salvage" },
 ];
 
-const MAKES = /\b(19[5-9]\d|20[0-4]\d)\s+(acura|audi|bmw|buick|cadillac|chevrolet|chevy|chrysler|dodge|fiat|ford|gmc|honda|hyundai|infiniti|jeep|kia|lexus|lincoln|mazda|mercedes|mini|mitsubishi|nissan|porsche|ram|subaru|tesla|toyota|volkswagen|vw|volvo)\b/i;
+export const MAKES = /\b(19[5-9]\d|20[0-4]\d)\s+(acura|audi|bmw|buick|cadillac|chevrolet|chevy|chrysler|dodge|fiat|ford|gmc|honda|hyundai|infiniti|jeep|kia|lexus|lincoln|mazda|mercedes|mini|mitsubishi|nissan|porsche|ram|subaru|tesla|toyota|volkswagen|vw|volvo)\b/i;
 
 const NAMED: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", middot: "·", bull: "•", ndash: "–", mdash: "—", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“" };
 const decodeEntities = (s: string) =>

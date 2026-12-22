@@ -6,6 +6,7 @@
 export const STATES = [
   "watching",
   "analyzed",
+  "contacted",
   "offer_sent",
   "negotiating",
   "won",
@@ -21,6 +22,7 @@ export type DealState = (typeof STATES)[number];
 export const STATE_LABEL: Record<DealState, string> = {
   watching: "Watching",
   analyzed: "Analyzed",
+  contacted: "Contacted",
   offer_sent: "Offer sent",
   negotiating: "Negotiating",
   won: "Won",
@@ -32,12 +34,13 @@ export const STATE_LABEL: Record<DealState, string> = {
   closed: "Closed",
 };
 
-const PRE_ACQUIRED: DealState[] = ["watching", "analyzed", "offer_sent", "negotiating", "won"];
+const PRE_ACQUIRED: DealState[] = ["watching", "analyzed", "contacted", "offer_sent", "negotiating", "won"];
 
 const NEXT: Record<DealState, DealState[]> = {
-  watching: ["analyzed", "offer_sent", "lost"],
-  analyzed: ["watching", "offer_sent", "lost"],
-  offer_sent: ["negotiating", "won", "lost", "analyzed"],
+  watching: ["analyzed", "contacted", "offer_sent", "lost"],
+  analyzed: ["watching", "contacted", "offer_sent", "lost"],
+  contacted: ["offer_sent", "negotiating", "won", "watching", "lost"],
+  offer_sent: ["negotiating", "won", "lost", "analyzed", "contacted"],
   negotiating: ["won", "lost", "offer_sent"],
   won: ["acquired", "lost"],
   lost: ["watching", "analyzed"],

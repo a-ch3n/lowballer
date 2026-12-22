@@ -75,6 +75,8 @@ Watching → Analyzed → Offer Sent → Negotiating → Won ─→ Acquired →
                  └──────────────┴──────────────┴→ Lost        (any pre-Acquired state can go to Lost / Archived)
 ```
 
+`Contacted` (added with the Finder) sits beside Offer Sent: you messaged the seller but haven't named a price. Watching / Analyzed → Contacted → Offer Sent / Negotiating / Won / Lost. It's a user move, like Offer Sent.
+
 - Transitions live in one table in code (`lib/os/states.ts`): allowed `from → to`, required fields (Acquired needs a purchase price → creates a purchase LedgerEntry + InventoryItem), and **who may trigger it**.
 - **Guardrail in the state machine itself:** agents may only *suggest* transitions that imply an action in the world (Offer Sent, Won, Acquired, Listed, Sold). Those need a user action. Agents may move Watching ↔ Analyzed and create Tasks.
 - Every transition writes a DealEvent.
@@ -354,3 +356,57 @@ Each phase ends deployable on Vercel, with its new env vars, signups and setup s
 **New env vars:** `AI_PROVIDER`, `AI_PROVIDER_<TASK>`, `ANTHROPIC_MODEL_TEXT|FAST|VISION`, `QWEN_API_KEY`, `QWEN_BASE_URL`, `QWEN_MODEL_TEXT|VISION|FAST`, `SEARCH_PROVIDER`, `TAVILY_API_KEY`, `BRAVE_API_KEY`, `SERPER_API_KEY`, `AI_BUDGET_MONTHLY_USD`, `AI_BUDGET_USER_PRO_USD`, `AI_BUDGET_USER_FREE_USD`, `BLOB_READ_WRITE_TOKEN`, `EVAL_SECRET` (documented in `.env.example`).
 
 **New dependencies:** `openai`, `zod`, `@vercel/blob`; dev: `typescript`, `@types/node`, `@types/react`.
+
+## 14. Phase 2 — what shipped, and setup
+
+- VIN decode + recalls/complaints (NHTSA, free, no key): `/api/vin/:vin`, the car form's Check button, deterministic `vin_check` flags in the vehicle analysis, and "Enrich" on a deal.
+- Risk & scam check per deal (`/api/deals/:id/risk`, saved as an `Analysis` of kind `risk`).
+- Flip calculator with per-channel fee tables (`lib/sources/fees.ts`, `lib/os/flip.ts`).
+- eBay comps, Mapbox distance, home location (Settings).
+- Intake: PWA share target (`/share-target`), email forwarding (Postmark → `/api/intake/email`), CSV import (`/api/intake/csv`). All land as Watching deals, deduped by link.
+
+**New env vars:** `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET`, `MAPBOX_TOKEN`, `INBOUND_ADDRESS`, `INBOUND_WEBHOOK_SECRET` (all optional).
+**Signups:** eBay developer (production keyset), Mapbox, Postmark (inbound stream; webhook `https://<domain>/api/intake/email` with basic auth `user:<INBOUND_WEBHOOK_SECRET>`; an MX record for the inbound domain).
+
+## 15. Phase 3 (part 1) — the OS workspace, and setup
+
+A signed-in workspace at `/os` (`app/os/layout.jsx` → `OsShell` in `app/os/ui.jsx`): sidebar on desktop, icon tabs on phones.
+
+- **Overview** (now `/os/overview` — the Finder took `/os`, see §16; `GET /api/os/overview`): profit this month / year, money tied up in inventory, average days to sell, pipeline counts, a "needs attention" list (listed 30+ days, bought with no purchase price, recon done but not listed), recent activity.
+- **Deals** (`/os/deals`): the board moved here (`/board` redirects). "Track a listing" reads a Facebook Marketplace link through the link scan and creates a Watching deal with its title, price, location, description and photos (`POST /api/deals { scan: true, url }`); other links are saved as-is.
+- **Deal page** (`/os/deals/:id`; `/deals/:id` redirects): adds Money (the deal's ledger, totals, plan vs actual against the flip calculator), Listing (list price + platform → what you'd clear after fees), a Recon checklist with per-vertical presets, and "Listing link" (load details from a Marketplace link into an existing deal: `POST /api/deals/:id/scan`).
+- **Inventory** (`/os/inventory`): acquired / recon / listed deals — cost basis, days held, recon progress, list price, "would clear".
+- **Books** (`/os/books`, `GET /api/os/books?year=&format=csv`): P&L by the month each deal sold, by vertical, per sold deal; CSV export of the ledger (formula-injection safe).
+- **Settings** (`/os/settings`): home location, forwarding address, CSV import.
+
+Money model (`lib/os/books.ts`): every dollar is a `LedgerEntry` (integer cents, `kind` from `LEDGER_KINDS`: cost of goods, selling costs, sale, refund). Moving a deal to **acquired** asks what you paid (→ `purchase` entry, `acquiredAt`); **listed** asks list price + platform (`listedAt`, `listPriceCents`, `listedOn`); **sold** asks the sale price (→ `sale` entry, `soldAt`, `soldCents`) and logs selling fees — the user's figure, or estimated from the platform's fee table. Profit is only ever computed from the ledger, so it's exactly what the user logged. Nothing here contacts anyone or lists anything; it records what the user did.
+
+Link scan (`lib/os/linkScan.ts`): the one implementation behind `/api/listing`, deal creation and deal re-scans — same vendor (ScrapeCreators), same gate (`LINK_SCAN_MODE`), same limits and daily credit budget.
+
+Mobile: the Deals tab has "Track a listing" (same `POST /api/deals { scan: true }`).
+
+**Migration:** `prisma/migrations/20261221120000_os_phase3` (Deal acquired/listed/sold columns + `recon`, new `LedgerEntry`). Production needs `npx prisma migrate deploy` (phase 1, 2 and 3 migrations are all pending there) before or right after deploying.
+**New env vars / signups:** none.
+**Still to do in Phase 3:** server-side negotiation threads, relist helper, route planner, real-estate pack, shipping quotes, PDF reports.
+
+
+## 16. The Finder — `/os` home
+
+The workspace landing page: find underpriced Facebook Marketplace listings yourself, paste them in, and see whether they're worth flipping. Paste-only — Lowballer never loads the Facebook page, logs in, or contacts sellers.
+
+- **Saved searches** (`SavedSearch`): keyword, category, price range, location, radius. "Open in Marketplace" opens the search on facebook.com in a new tab. The URL is built in one place, `lib/finder/marketplaceUrl.ts`, which also returns which filters it could NOT put in the link. Meta publishes no Marketplace URL reference; the format (`/marketplace/<city>/search/?query=&minPrice=&maxPrice=…`) is community-observed and can change. **Not settable by URL:** ZIP, radius, a category together with a keyword (categories only for electronics / furniture / vehicles, and only without a keyword), and the location when you haven't set a Marketplace city (Facebook then uses your own location).
+- **Import** (`POST /api/finder/listings`): link + pasted text → `lib/finder/parse.ts` fills title / price / location / condition / description / category; you correct them. Duplicates are caught by canonical listing URL (Facebook item links normalize to `facebook.com/marketplace/item/<id>/`; others drop query + hash) → 409 with the existing deal. Each import is a `Deal` (`sourceType: "finder_paste"`).
+- **Resale value** (`lib/finder/math.ts`): comps you enter (`Deal.comps`); the median is the resale value. Optional eBay lookup through the official Browse API (`lib/sources/ebay.ts`, `EBAY_CLIENT_ID`/`_SECRET`) adds ACTIVE ASKING prices, labeled as such and discounted by `activeDiscount` (default 15%) before they count. "eBay sold listings" opens eBay's own sold search in a new tab. Confidence: high = 5+ of your comps and a tight spread; medium = 3+ of yours or 5+ total; else low. No comps → "Needs pricing" — a value is never invented.
+- **Deal math** (pure, unit-tested): fee = resale × fee% + fixed fee; profit = resale − price − fee − shipping − travel − repairs; ROI = profit ÷ cash in. Max offer = the highest whole-dollar price that clears BOTH min profit and min ROI (and your max buy); opening offer = `openingPct` (75%) of max, never above asking.
+- **Labels:** Great deal (clears both at asking); Lowball opportunity (doesn't, but max offer ≥ `lowballFloor` (60%) of asking); Pass. Risk warnings are separate (`lib/finder/warnings.ts`): far below comps, deposit requested, shipping only, vague description, locked phone, missing title (vehicles), no serial (pricey electronics/tools).
+- **Statuses** map onto deal states (`lib/finder/status.ts`): New = watching/analyzed, Contacted, Offer sent = offer_sent/negotiating, Bought = won/acquired/recon, Listed, Sold = sold/closed, Passed = lost. Changing status walks the state machine; Bought/Sold record the real prices in the ledger (`onTransition`) and snapshot the estimate at purchase, so the card shows estimate vs actual. "Actual profit this month" comes from Books.
+- **Offer message** (`lib/finder/message.ts`): a template you edit and copy. You send it yourself.
+- **Sample data:** `POST /api/finder/sample` adds 7 listings + 2 searches marked SAMPLE (`Deal.sample`); `DELETE` removes them in one click.
+- **Settings** (`User.finder`, `/os/settings`): location, categories, max buy, min profit ($40), min ROI (40%), fees (13.25% + $0.40), default costs, eBay discount, opening %, lowball floor.
+- **`ListingSource`** (`lib/finder/sources.ts`): the interface a future authorized listing feed would implement; today the only source is manual paste.
+
+APIs (signed in, own data only): `GET /api/finder`, `PUT /api/finder/settings`, `POST /api/finder/listings`, `PATCH /api/finder/listings/:id`, `POST /api/finder/listings/:id/status`, `POST /api/finder/listings/:id/ebay` (30/hr), `POST|DELETE /api/finder/sample`, `POST /api/finder/searches`, `DELETE /api/finder/searches/:id`.
+
+**Migration:** `prisma/migrations/20261222120000_finder` (Deal `category`, `comps`, `costs`, `sample`; User `finder`; `SavedSearch`). Production needs `npx prisma migrate deploy`.
+**Env vars:** none new. `EBAY_CLIENT_ID` / `EBAY_CLIENT_SECRET` (optional) turn on the eBay asking-price lookup.
+**Tests:** `npm test` (Node's built-in runner, `lib/finder/*.test.ts`).
